@@ -1,14 +1,20 @@
 # Lamp Butt — Lampa plugin
 
-Newer Lampa versions hide the source buttons on a movie card (Торренты, Онлайн, Трейлеры and buttons added by other plugins) behind the **Смотреть** button: you can only reach them through the popup menu it opens.
+On its own, Lampa lets you pin **one** source from the **Смотреть** menu to the movie card. You long-press an item in the menu and it appears before **Смотреть**. This plugin lets you pin as many as you like.
 
-This plugin also shows those buttons in the card's main button row, right after **Смотреть**, so you can press them directly.
-
-- The original buttons stay where they are, so the **Смотреть** menu still works. Each extra button passes the press on to its original.
-- Buttons that other plugins add later (online sources and so on) show up automatically.
-- Setting: **Настройки → Интерфейс → Скрыть кнопку «Смотреть»** hides **Смотреть** when at least one source button is visible.
-- Older Lampa layouts, which already show all buttons, are left unchanged.
+- **Pin a button:** open **Смотреть** and long-press (hold OK on) a source. It's added before **Смотреть** and removed from the menu. The menu stays open, so you can pin several in a row.
+- **Unpin a button:** long-press the pinned button on the card. It goes back into the **Смотреть** menu.
+- Pinned buttons appear in the order you pinned them.
+- When every source is pinned, **Смотреть** is hidden. If only one unpinned source is left, **Смотреть** starts it directly, the same way Lampa does.
+- Pins are kept across cards and restarts, in the `lamp_butt_pinned` storage key. A button that Lampa pinned natively before you installed the plugin is carried over.
+- If a source plugin changes its version text (subtitle), that button counts as new and you need to pin it again. Lampa's own single pin works the same way.
 
 ## Install
 
-Host `lamp_butt.js` somewhere Lampa can reach it, for example GitHub Pages or a raw link, then add the URL in **Настройки → Расширения → Добавить плагин**.
+In Lampa, go to **Настройки → Расширения → Добавить плагин** and add:
+
+```
+https://cdn.jsdelivr.net/gh/mahmon-code/lamp_butt@main/lamp_butt.js
+```
+
+jsDelivr caches `@main` for up to about 12 hours. After you push a change, clear the cache by opening `https://purge.jsdelivr.net/gh/mahmon-code/lamp_butt@main/lamp_butt.js`.

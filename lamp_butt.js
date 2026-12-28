@@ -1,15 +1,20 @@
 /*
  * Lamp Butt — Lampa plugin
  *
- * In newer Lampa versions the full card shows only a "Смотреть" button; every
- * source button (Торренты, Онлайн, Трейлеры, buttons added by other plugins)
- * lives in a hidden `.buttons--container` and is only reachable through the
- * popup menu that opens on "Смотреть".
+ * Lampa lets you pin ONE source button from the "Смотреть" menu to the card:
+ * long-press an item in the menu and it appears before "Смотреть".
  *
- * This plugin mirrors those buttons into the main button row of the card, so
- * they can be pressed directly. The originals are left untouched (the
- * "Смотреть" menu keeps working); each mirrored button simply forwards the
- * press to its original.
+ * This plugin makes that work for as many buttons as you want:
+ *   - long-press an item in the "Смотреть" menu → it is pinned before
+ *     "Смотреть" and removed from the menu (the menu stays open, so you can
+ *     pin several in a row);
+ *   - long-press a pinned button on the card → it is unpinned and goes back
+ *     to the menu;
+ *   - when every source is pinned, "Смотреть" hides (nothing left inside).
+ *
+ * Pinned buttons are identified the same way Lampa does it natively: by a hash
+ * of the button's HTML. A pinned button only presses its original, which stays
+ * in Lampa's hidden `.buttons--container`.
  */
 (function () {
   'use strict';
@@ -17,39 +22,92 @@
   if (window.lamp_butt_plugin) return;
   window.lamp_butt_plugin = true;
 
+  var STORAGE_KEY = 'lamp_butt_pinned';
+  var NATIVE_KEY = 'full_btn_priority';
   var PROXY_CLASS = 'lamp-butt--proxy';
   var ID_ATTR = 'data-lamp-butt';
-  var SETTING_HIDE_PLAY = 'lamp_butt_hide_play';
-  var uid = 0;
 
-  function isHidden(el) {
-    return el.hasClass('hide');
-  }
+  var cards = []; // open full cards we manage
 
-  function idOf(orig) {
-    var id = orig.attr(ID_ATTR);
-    if (!id) {
-      id = 'lb' + ++uid;
-      orig.attr(ID_ATTR, id);
+  /* ---------- pinned list ---------- */
+
+  function getPinned() {
+    var list = Lampa.Storage.get(STORAGE_KEY, '[]');
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list);
+      } catch (e) {
+        list = [];
+      }
     }
-    return id;
+    return Array.isArray(list) ? list.map(String) : [];
   }
 
-  function makeProxy(id, container) {
+  function setPinned(list) {
+    Lampa.Storage.set(STORAGE_KEY, list);
+  }
+
+  function pin(hash) {
+    var list = getPinned();
+    if (list.indexOf(hash) < 0) {
+      list.push(hash);
+      setPinned(list);
+    }
+    syncAll();
+  }
+
+  function unpin(hash) {
+    setPinned(
+      getPinned().filter(function (h) {
+        return h !== hash;
+      })
+    );
+    syncAll();
+  }
+
+  // Take over Lampa's single native pin, so it does not show up twice.
+  function migrateNative() {
+    var native = Lampa.Storage.get(NATIVE_KEY, '') + '';
+    if (!native) return;
+    var list = getPinned();
+    if (list.indexOf(native) < 0) {
+      list.push(native);
+      setPinned(list);
+    }
+    Lampa.Storage.set(NATIVE_KEY, '');
+  }
+
+  // Same identity Lampa uses for its native priority button.
+  function hashOf(btn) {
+    return Lampa.Utils.hash(btn.clone().removeClass('focus').prop('outerHTML')) + '';
+  }
+
+  /* ---------- card buttons ---------- */
+
+  function findOriginal(ctx, hash) {
+    var found = null;
+    ctx.container.children('.full-start__button').each(function () {
+      if (!found && hashOf($(this)) === hash) found = $(this);
+    });
+    return found;
+  }
+
+  function makeProxy(ctx, hash) {
     // Do NOT copy the original's classes (view--torrent, view--online, ...):
     // other plugins look buttons up by those classes and would find duplicates.
     var proxy = $('<div class="full-start__button selector ' + PROXY_CLASS + '"></div>');
-    proxy.attr(ID_ATTR, id);
+    proxy.attr(ID_ATTR, hash);
 
-    function forward(eventName) {
-      return function () {
-        var orig = container.children('[' + ID_ATTR + '="' + id + '"]');
-        if (orig.length) orig.trigger(eventName);
-      };
-    }
+    proxy.on('hover:enter', function () {
+      var orig = findOriginal(ctx, hash);
+      if (orig) orig.trigger('hover:enter');
+    });
 
-    proxy.on('hover:enter', forward('hover:enter'));
-    proxy.on('hover:long', forward('hover:long'));
+    proxy.on('hover:long', function () {
+      unpin(hash);
+      focusAfterUnpin(ctx);
+    });
+
     return proxy;
   }
 
@@ -61,64 +119,98 @@
     }
     var subtitle = orig.attr('data-subtitle');
     if (subtitle) proxy.attr('data-subtitle', subtitle);
-    proxy.toggleClass('hide', isHidden(orig));
   }
 
-  function refreshController(scope, play) {
+  function isAlive(ctx) {
+    return $.contains(document.documentElement, ctx.main[0]);
+  }
+
+  function inCardController() {
     try {
-      var enabled = Lampa.Controller.enabled();
-      if (!enabled || enabled.name !== 'full_start') return;
-      if (!$.contains(document.documentElement, scope[0])) return;
+      var en = Lampa.Controller.enabled();
+      return !!(en && en.name === 'full_start');
+    } catch (e) {
+      return false;
+    }
+  }
 
-      Lampa.Controller.collectionSet(scope);
-
-      // If the focused "Смотреть" button just got hidden, move focus.
-      if (play.length && isHidden(play) && play.hasClass('focus')) {
-        var first = scope.find('.full-start-new__buttons .selector').not('.hide').first();
-        if (first.length) Lampa.Controller.collectionFocus(first[0], scope);
+  function refreshController(ctx) {
+    if (!inCardController() || !isAlive(ctx)) return;
+    try {
+      Lampa.Controller.collectionSet(ctx.scope);
+      // Focus was on something that just disappeared or got hidden.
+      var focused = ctx.scope.find('.focus');
+      if (!focused.length || focused.hasClass('hide')) {
+        var first = ctx.main.children('.selector').not('.hide').first();
+        if (first.length) Lampa.Controller.collectionFocus(first[0], ctx.scope);
       }
     } catch (e) {}
   }
 
+  function focusAfterUnpin(ctx) {
+    if (!inCardController()) return;
+    try {
+      var target = ctx.play.length && !ctx.play.hasClass('hide') ? ctx.play : ctx.main.children('.selector').not('.hide').first();
+      Lampa.Controller.collectionSet(ctx.scope);
+      if (target.length) Lampa.Controller.collectionFocus(target[0], ctx.scope);
+    } catch (e) {}
+  }
+
   function sync(ctx) {
+    migrateNative();
+
     var main = ctx.main;
-    var container = ctx.container;
     var play = ctx.play;
-    var last = play.length ? play : null;
-    var ids = {};
-    var visible = 0;
+    var pinned = getPinned();
+    var byHash = {};
+    var unpinnedVisible = 0;
 
-    container.children('.full-start__button').each(function () {
+    ctx.container.children('.full-start__button').each(function () {
       var orig = $(this);
-      var id = idOf(orig);
-      ids[id] = true;
+      if (orig.hasClass('hide')) return;
+      var h = hashOf(orig);
+      byHash[h] = orig;
+      if (pinned.indexOf(h) < 0) unpinnedVisible++;
+    });
 
-      var proxy = main.children('.' + PROXY_CLASS + '[' + ID_ATTR + '="' + id + '"]');
-      if (!proxy.length) proxy = makeProxy(id, container);
+    var wanted = pinned.filter(function (h) {
+      return byHash[h];
+    });
 
-      updateProxy(proxy, orig);
-      if (!isHidden(orig)) visible++;
+    // Lampa's own single priority clone (if it slipped through).
+    main.children('.button--priority').remove();
 
-      // Keep the same order as in the "Смотреть" menu, right after it.
-      if (last) {
-        if (last.next()[0] !== proxy[0]) last.after(proxy);
+    main.children('.' + PROXY_CLASS).each(function () {
+      if (wanted.indexOf($(this).attr(ID_ATTR)) < 0) $(this).remove();
+    });
+
+    // Pinned buttons go first, in the order they were pinned, then "Смотреть".
+    var prev = null;
+    wanted.forEach(function (h) {
+      var proxy = main.children('.' + PROXY_CLASS + '[' + ID_ATTR + '="' + h + '"]');
+      if (!proxy.length) proxy = makeProxy(ctx, h);
+      updateProxy(proxy, byHash[h]);
+
+      if (prev) {
+        if (prev.next()[0] !== proxy[0]) prev.after(proxy);
       } else if (main.children().first()[0] !== proxy[0]) {
         main.prepend(proxy);
       }
-      last = proxy;
+      prev = proxy;
     });
 
-    main.children('.' + PROXY_CLASS).each(function () {
-      var proxy = $(this);
-      if (!ids[proxy.attr(ID_ATTR)]) proxy.remove();
-    });
-
-    if (play.length) {
-      var hidePlay = Lampa.Storage.field(SETTING_HIDE_PLAY) === true;
-      play.toggleClass('hide', hidePlay && visible > 0);
+    // Nothing left inside "Смотреть" → hide it (Kinopoisk cards: leave alone).
+    if (play.length && !play.hasClass('button--kinopoisk')) {
+      var hide = unpinnedVisible === 0;
+      if (play.hasClass('hide') !== hide) play.toggleClass('hide', hide);
     }
 
-    refreshController(ctx.scope, play);
+    refreshController(ctx);
+  }
+
+  function syncAll() {
+    cards = cards.filter(isAlive);
+    cards.forEach(sync);
   }
 
   function attach(render) {
@@ -126,7 +218,7 @@
 
     var main = render.find('.full-start-new__buttons').first();
     var container = render.find('.buttons--container').first();
-    if (!main.length || !container.length) return; // old layout: buttons are already visible
+    if (!main.length || !container.length) return; // old layout: no "Смотреть" menu
     if (main.data('lamp-butt')) return;
 
     var ctx = {
@@ -136,55 +228,113 @@
       scope: main.closest('.full-start-new').length ? main.closest('.full-start-new') : render
     };
     main.data('lamp-butt', ctx);
+    cards.push(ctx);
 
     sync(ctx);
 
-    // Online/torrent plugins add or un-hide their buttons asynchronously.
     if (window.MutationObserver) {
       var timer;
       var observer = new MutationObserver(function () {
         clearTimeout(timer);
         timer = setTimeout(function () {
-          sync(ctx);
-        }, 50);
+          if (isAlive(ctx)) sync(ctx);
+        }, 30);
       });
+      // Source plugins add / un-hide their buttons asynchronously.
       observer.observe(container[0], {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: ['class']
       });
-      ctx.observer = observer;
+      // Lampa re-shows "Смотреть" every time the card gets focus.
+      if (ctx.play.length) {
+        observer.observe(ctx.play[0], { attributes: true, attributeFilter: ['class'] });
+      }
     }
   }
 
-  function addStyles() {
-    var css =
-      '<style id="lamp-butt-style">' +
-      '.full-start-new__buttons{flex-wrap:wrap}' +
-      '</style>';
-    if (!$('#lamp-butt-style').length) $('body').append(css);
+  /* ---------- "Смотреть" menu ---------- */
+
+  function isSourceMenu(params) {
+    return (
+      params &&
+      Array.isArray(params.items) &&
+      params.items.some(function (i) {
+        return i && i.btn && i.btn.jquery && i.btn.closest('.buttons--container').length;
+      })
+    );
   }
 
-  function addSettings() {
-    if (!Lampa.SettingsApi) return;
-    Lampa.SettingsApi.addParam({
-      component: 'interface',
-      param: {
-        name: SETTING_HIDE_PLAY,
-        type: 'trigger',
-        default: false
-      },
-      field: {
-        name: 'Скрыть кнопку «Смотреть»',
-        description: 'Источники показаны прямо в карточке, поэтому кнопку «Смотреть» можно скрыть'
+  // Returns true when the menu was handled and must not be shown.
+  function adaptSourceMenu(params) {
+    if (!isSourceMenu(params)) return false;
+
+    // From the card's "Смотреть" button. (From an episode list every source is
+    // listed, as in Lampa itself.)
+    var fromCard = inCardController();
+
+    if (fromCard) {
+      var pinned = getPinned();
+      params.items = params.items.filter(function (i) {
+        return !i.btn || pinned.indexOf(hashOf(i.btn)) < 0;
+      });
+
+      if (!params.items.length) return true;
+
+      // Like Lampa: a single source starts right away.
+      if (params.items.length === 1 && params.items[0].btn) {
+        params.items[0].btn.trigger('hover:enter', [{}]);
+        return true;
       }
-    });
+    }
+
+    params.onLong = function (item, target) {
+      if (!item || !item.btn) return;
+
+      pin(hashOf(item.btn));
+      try {
+        Lampa.Noty.show('Закреплено: ' + item.btn.text().trim());
+      } catch (e) {}
+
+      if (!fromCard) return;
+
+      // Keep the menu open without the pinned item, so more can be pinned.
+      var el = $(target);
+      var list = el.parent();
+      el.remove();
+      if (!list.find('.selector').length) Lampa.Select.close();
+      else Lampa.Controller.toggle('select');
+    };
+
+    return false;
+  }
+
+  function wrapSelect() {
+    var show = Lampa.Select.show;
+    Lampa.Select.show = function (params) {
+      var handled = false;
+      try {
+        handled = adaptSourceMenu(params);
+      } catch (e) {
+        console.log('lamp_butt', e);
+      }
+      if (handled) return;
+      return show.apply(this, arguments);
+    };
+  }
+
+  /* ---------- start ---------- */
+
+  function addStyles() {
+    if ($('#lamp-butt-style').length) return;
+    $('body').append('<style id="lamp-butt-style">.full-start-new__buttons{flex-wrap:wrap}</style>');
   }
 
   function start() {
+    migrateNative();
     addStyles();
-    addSettings();
+    wrapSelect();
 
     Lampa.Listener.follow('full', function (e) {
       if (e.type === 'complite') attach(e.object.activity.render());
