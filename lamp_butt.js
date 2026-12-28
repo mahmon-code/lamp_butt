@@ -26,6 +26,7 @@
   var NATIVE_KEY = 'full_btn_priority';
   var PROXY_CLASS = 'lamp-butt--proxy';
   var ID_ATTR = 'data-lamp-butt';
+  var PLAY_HIDDEN_CLASS = 'lamp-butt--play-hidden';
 
   var cards = []; // open full cards we manage
 
@@ -134,23 +135,32 @@
     }
   }
 
+  function isShown(el) {
+    return el.length && !el.hasClass('hide') && !el.hasClass(PLAY_HIDDEN_CLASS);
+  }
+
+  function firstShown(ctx) {
+    return ctx.main.children('.selector').filter(function () {
+      return isShown($(this));
+    }).first();
+  }
+
+  // Called only when the card's buttons really changed. Never on focus moves:
+  // collectionSet clears the focus classes, so reacting to those would loop.
   function refreshController(ctx) {
     if (!inCardController() || !isAlive(ctx)) return;
     try {
+      var focused = ctx.scope.find('.selector.focus').first();
       Lampa.Controller.collectionSet(ctx.scope);
-      // Focus was on something that just disappeared or got hidden.
-      var focused = ctx.scope.find('.focus');
-      if (!focused.length || focused.hasClass('hide')) {
-        var first = ctx.main.children('.selector').not('.hide').first();
-        if (first.length) Lampa.Controller.collectionFocus(first[0], ctx.scope);
-      }
+      var target = focused.length && isShown(focused) && $.contains(document.documentElement, focused[0]) ? focused : firstShown(ctx);
+      if (target.length) Lampa.Controller.collectionFocus(target[0], ctx.scope);
     } catch (e) {}
   }
 
   function focusAfterUnpin(ctx) {
     if (!inCardController()) return;
     try {
-      var target = ctx.play.length && !ctx.play.hasClass('hide') ? ctx.play : ctx.main.children('.selector').not('.hide').first();
+      var target = isShown(ctx.play) ? ctx.play : firstShown(ctx);
       Lampa.Controller.collectionSet(ctx.scope);
       if (target.length) Lampa.Controller.collectionFocus(target[0], ctx.scope);
     } catch (e) {}
@@ -164,14 +174,21 @@
     var pinned = getPinned();
     var byHash = {};
     var unpinnedVisible = 0;
+    var visibleHashes = [];
 
     ctx.container.children('.full-start__button').each(function () {
       var orig = $(this);
       if (orig.hasClass('hide')) return;
       var h = hashOf(orig);
       byHash[h] = orig;
+      visibleHashes.push(h);
       if (pinned.indexOf(h) < 0) unpinnedVisible++;
     });
+
+    // Nothing changed since last time → leave the DOM and the focus alone.
+    var signature = pinned.join(',') + '|' + visibleHashes.join(',');
+    if (signature === ctx.signature && !main.children('.button--priority').length) return;
+    ctx.signature = signature;
 
     var wanted = pinned.filter(function (h) {
       return byHash[h];
@@ -200,9 +217,10 @@
     });
 
     // Nothing left inside "Смотреть" → hide it (Kinopoisk cards: leave alone).
-    if (play.length && !play.hasClass('button--kinopoisk')) {
-      var hide = unpinnedVisible === 0;
-      if (play.hasClass('hide') !== hide) play.toggleClass('hide', hide);
+    // Own class, not "hide": Lampa resets "hide" on every focus of the card.
+    if (play.length) {
+      var hide = unpinnedVisible === 0 && !play.hasClass('button--kinopoisk');
+      if (play.hasClass(PLAY_HIDDEN_CLASS) !== hide) play.toggleClass(PLAY_HIDDEN_CLASS, hide);
     }
 
     refreshController(ctx);
@@ -241,16 +259,13 @@
         }, 30);
       });
       // Source plugins add / un-hide their buttons asynchronously.
+      // (The hidden container is never focused, so this does not fire on focus.)
       observer.observe(container[0], {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: ['class']
       });
-      // Lampa re-shows "Смотреть" every time the card gets focus.
-      if (ctx.play.length) {
-        observer.observe(ctx.play[0], { attributes: true, attributeFilter: ['class'] });
-      }
     }
   }
 
@@ -328,7 +343,7 @@
 
   function addStyles() {
     if ($('#lamp-butt-style').length) return;
-    $('body').append('<style id="lamp-butt-style">.full-start-new__buttons{flex-wrap:wrap}</style>');
+    $('body').append('<style id="lamp-butt-style">.full-start-new__buttons{flex-wrap:wrap}.full-start__button.' + PLAY_HIDDEN_CLASS + '{display:none!important}</style>');
   }
 
   function start() {
